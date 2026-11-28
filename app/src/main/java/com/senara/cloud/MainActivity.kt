@@ -3,6 +3,9 @@ package com.senara.cloud
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.DownloadManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -16,9 +19,11 @@ import android.webkit.*
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.work.*
+import com.google.firebase.messaging.FirebaseMessaging
 import java.io.File
 import java.util.concurrent.TimeUnit
 
@@ -43,6 +48,7 @@ class MainActivity : AppCompatActivity() {
 
         requestNeededPermissions()
         scheduleProactiveWorker()
+        fetchFcmTokenSafe()
 
         val ws = webView.settings
         ws.javaScriptEnabled = true
@@ -88,6 +94,16 @@ class MainActivity : AppCompatActivity() {
         webView.loadUrl("https://senara-cloud-app.pages.dev/")
     }
 
+    private fun fetchFcmTokenSafe() {
+        try {
+            FirebaseMessaging.getInstance().token.addOnSuccessListener { tok ->
+                if (!tok.isNullOrEmpty()) {
+                    getSharedPreferences("senara_prefs", Context.MODE_PRIVATE).edit().putString("fcm_token", tok).apply()
+                }
+            }
+        } catch (_: Exception) {}
+    }
+
     private fun requestNeededPermissions() {
         val perms = mutableListOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
         if (Build.VERSION.SDK_INT >= 33) perms.add(Manifest.permission.POST_NOTIFICATIONS)
@@ -107,12 +123,37 @@ class MainActivity : AppCompatActivity() {
 
     inner class SenaraBridge {
         @JavascriptInterface
-        fun getVersionCode(): Int = 2
+        fun getVersionCode(): Int = 3
+
+        @JavascriptInterface
+        fun getFcmToken(): String = getSharedPreferences("senara_prefs", Context.MODE_PRIVATE).getString("fcm_token", "") ?: ""
 
         @JavascriptInterface
         fun saveUser(uid: String) {
             getSharedPreferences("senara_prefs", Context.MODE_PRIVATE).edit().putString("uid", uid).apply()
             CookieManager.getInstance().flush()
+        }
+
+        @JavascriptInterface
+        fun showNotification(title: String, body: String) {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val chId = "senara_messages_v3"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                nm.createNotificationChannel(NotificationChannel(chId, "SENARA Messages", NotificationManager.IMPORTANCE_HIGH))
+            }
+            val intent = Intent(this@MainActivity, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pi = PendingIntent.getActivity(this@MainActivity, 303, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            val notif = NotificationCompat.Builder(this@MainActivity, chId)
+                .setSmallIcon(android.R.drawable.ic_dialog_email)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .setContentIntent(pi)
+                .build()
+            nm.notify((System.currentTimeMillis() % 10000).toInt(), notif)
         }
 
         @JavascriptInterface
