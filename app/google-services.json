@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "473367775972",
+    "project_id": "senara-cloud-fcb12",
+    "storage_bucket": "senara-cloud-fcb12.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:473367775972:android:a8561591284b3f6af83af1",
+        "android_client_info": {
+          "package_name": "com.senara.cloud"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAOosrwP_MA9dP_OGY4GGRGeJIuowi9BLM"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
