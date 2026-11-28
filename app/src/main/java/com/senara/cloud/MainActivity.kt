@@ -62,6 +62,7 @@ class MainActivity : AppCompatActivity() {
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
 
         webView.addJavascriptInterface(SenaraBridge(), "SenaraAndroid")
+        webView.addJavascriptInterface(SenaraNativeBridge(), "SenaraNative")
 
         webView.webChromeClient = object : WebChromeClient() {
             override fun onPermissionRequest(request: PermissionRequest) {
@@ -91,7 +92,9 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        webView.loadUrl("https://senara-cloud-app.pages.dev/")
+        if (!handleAuthIntent(intent)) {
+            webView.loadUrl("https://senara-cloud-app.pages.dev/")
+        }
     }
 
     private fun fetchFcmTokenSafe() {
@@ -121,9 +124,41 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleAuthIntent(intent)
+    }
+
+    private fun handleAuthIntent(intent: Intent?): Boolean {
+        val u = intent?.data ?: return false
+        if (u.scheme == "senara" && u.host == "auth") {
+            val sess = u.getQueryParameter("session") ?: return false
+            val cm = CookieManager.getInstance()
+            cm.setCookie("https://senara-cloud-app.onrender.com", "senara_session=$sess; Path=/; Secure; SameSite=None")
+            cm.setCookie("https://senara-cloud-app.pages.dev", "senara_session=$sess; Path=/; Secure; SameSite=None")
+            cm.flush()
+            webView.loadUrl("https://senara-cloud-app.pages.dev/")
+            return true
+        }
+        return false
+    }
+
+    inner class SenaraNativeBridge {
+        @JavascriptInterface
+        fun openGoogleLogin() {
+            runOnUiThread {
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://senara-cloud-app.onrender.com/app-login")))
+                } catch (_: Exception) {}
+            }
+        }
+    }
+
     inner class SenaraBridge {
         @JavascriptInterface
-        fun getVersionCode(): Int = 3
+        fun getVersionCode(): Int = 4
 
         @JavascriptInterface
         fun getFcmToken(): String = getSharedPreferences("senara_prefs", Context.MODE_PRIVATE).getString("fcm_token", "") ?: ""
