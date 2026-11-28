@@ -1,0 +1,161 @@
+package com.senara.cloud
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.DownloadManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.webkit.*
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import androidx.work.*
+import java.io.File
+import java.util.concurrent.TimeUnit
+
+class MainActivity : AppCompatActivity() {
+    private lateinit var webView: WebView
+    private var fileUploadCb: ValueCallback<Array<Uri>>? = null
+    private var dlId: Long = -1L
+
+    private val fileChooser = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        val uris = WebChromeClient.FileChooserParams.parseResult(res.resultCode, res.data)
+        fileUploadCb?.onReceiveValue(uris)
+        fileUploadCb = null
+    }
+
+    private val permLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ -> }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        webView = WebView(this)
+        setContentView(webView)
+
+        requestNeededPermissions()
+        scheduleProactiveWorker()
+
+        val ws = webView.settings
+        ws.javaScriptEnabled = true
+        ws.domStorageEnabled = true
+        ws.databaseEnabled = true
+        ws.mediaPlaybackRequiresUserGesture = false
+        ws.allowFileAccess = true
+        ws.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+
+        CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
+
+        webView.addJavascriptInterface(SenaraBridge(), "SenaraAndroid")
+
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onPermissionRequest(request: PermissionRequest) {
+                runOnUiThread { request.grant(request.resources) }
+            }
+            override fun onShowFileChooser(wv: WebView?, cb: ValueCallback<Array<Uri>>?, params: FileChooserParams?): Boolean {
+                fileUploadCb?.onReceiveValue(null)
+                fileUploadCb = cb
+                return try {
+                    fileChooser.launch(params?.createIntent())
+                    true
+                } catch (_: Exception) {
+                    fileUploadCb = null
+                    false
+                }
+            }
+        }
+
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                val u = request?.url?.toString() ?: return false
+                if (u.startsWith("https://wa.me/") || u.startsWith("mailto:") || u.startsWith("tel:")) {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u)))
+                    return true
+                }
+                return false
+            }
+        }
+
+        webView.loadUrl("https://senara-cloud-app.pages.dev/")
+    }
+
+    private fun requestNeededPermissions() {
+        val perms = mutableListOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
+        if (Build.VERSION.SDK_INT >= 33) perms.add(Manifest.permission.POST_NOTIFICATIONS)
+        val missing = perms.filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isNotEmpty()) permLauncher.launch(missing.toTypedArray())
+    }
+
+    private fun scheduleProactiveWorker() {
+        val constraints = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
+        val req = PeriodicWorkRequestBuilder<ProactiveWorker>(4, TimeUnit.HOURS)
+            .setConstraints(constraints)
+            .build()
+        WorkManager.getInstance(this).enqueueUniquePeriodicWork(
+            "senara_proactive_q", ExistingPeriodicWorkPolicy.KEEP, req
+        )
+    }
+
+    inner class SenaraBridge {
+        @JavascriptInterface
+        fun getVersionCode(): Int = 2
+
+        @JavascriptInterface
+        fun saveUser(uid: String) {
+            getSharedPreferences("senara_prefs", Context.MODE_PRIVATE).edit().putString("uid", uid).apply()
+            CookieManager.getInstance().flush()
+        }
+
+        @JavascriptInterface
+        fun downloadAndInstallUpdate(apkUrl: String) {
+            runOnUiThread {
+                try {
+                    val dest = File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "SENARA_update.apk")
+                    if (dest.exists()) dest.delete()
+                    val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                    val req = DownloadManager.Request(Uri.parse(apkUrl))
+                        .setTitle("SENARA Update")
+                        .setDescription("Downloading latest SENARA app...")
+                        .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                        .setDestinationUri(Uri.fromFile(dest))
+                    dlId = dm.enqueue(req)
+                    Toast.makeText(this@MainActivity, "Downloading SENARA update...", Toast.LENGTH_SHORT).show()
+                    registerReceiver(object : BroadcastReceiver() {
+                        override fun onReceive(c: Context?, i: Intent?) {
+                            val id = i?.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L) ?: -1L
+                            if (id == dlId) {
+                                try { unregisterReceiver(this) } catch (_: Exception) {}
+                                installApk(dest)
+                            }
+                        }
+                    }, IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE), RECEIVER_EXPORTED)
+                } catch (e: Exception) {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(apkUrl)))
+                }
+            }
+        }
+    }
+
+    private fun installApk(file: File) {
+        val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", file)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        startActivity(intent)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (webView.canGoBack()) webView.goBack() else super.onBackPressed()
+    }
+}
